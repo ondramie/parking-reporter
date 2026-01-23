@@ -3,7 +3,7 @@
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::models::{CallLog, CallStatus, CreateReport, Report, ReportStatus};
+use super::models::{CallLog, CallStatus, ConversationMessage, CreateReport, Report, ReportStatus};
 use crate::error::AppError;
 
 pub async fn create_report(pool: &PgPool, input: CreateReport) -> Result<Report, AppError> {
@@ -145,4 +145,59 @@ pub async fn set_call_log_sid(
     .await?
     .ok_or_else(|| AppError::NotFound(format!("CallLog {id} not found")))?;
     Ok(call_log)
+}
+
+pub async fn get_call_log_by_report(pool: &PgPool, report_id: Uuid) -> Result<Option<CallLog>, AppError> {
+    let call_log = sqlx::query_as::<_, CallLog>(
+        "SELECT * FROM call_logs WHERE report_id = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(report_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(call_log)
+}
+
+pub async fn list_call_logs(pool: &PgPool, limit: i64) -> Result<Vec<CallLog>, AppError> {
+    let call_logs = sqlx::query_as::<_, CallLog>(
+        "SELECT * FROM call_logs ORDER BY created_at DESC LIMIT $1",
+    )
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    Ok(call_logs)
+}
+
+pub async fn add_conversation_message(
+    pool: &PgPool,
+    call_log_id: Uuid,
+    role: &str,
+    content: &str,
+) -> Result<ConversationMessage, AppError> {
+    let msg = sqlx::query_as::<_, ConversationMessage>(
+        r#"
+        INSERT INTO conversation_messages (id, call_log_id, role, content, created_at)
+        VALUES ($1, $2, $3, $4, NOW())
+        RETURNING *
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(call_log_id)
+    .bind(role)
+    .bind(content)
+    .fetch_one(pool)
+    .await?;
+    Ok(msg)
+}
+
+pub async fn get_conversation_messages(
+    pool: &PgPool,
+    call_log_id: Uuid,
+) -> Result<Vec<ConversationMessage>, AppError> {
+    let messages = sqlx::query_as::<_, ConversationMessage>(
+        "SELECT * FROM conversation_messages WHERE call_log_id = $1 ORDER BY created_at ASC",
+    )
+    .bind(call_log_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(messages)
 }

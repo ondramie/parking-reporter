@@ -1,15 +1,32 @@
 mod api;
+mod call_flow;
 mod config;
 mod db;
 mod error;
+mod services;
 
 use sqlx::postgres::PgPoolOptions;
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
+use crate::services::{AnthropicClient, DeepgramClient, ElevenLabsClient, TwilioClient};
+
+#[derive(Clone)]
+pub struct AppState {
+    pub pool: sqlx::PgPool,
+    pub twilio: TwilioClient,
+    pub elevenlabs: ElevenLabsClient,
+    pub deepgram: DeepgramClient,
+    pub anthropic: AnthropicClient,
+    pub app_base_url: String,
+    pub caller_name: String,
+    pub callback_number: String,
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    dotenvy::dotenv().ok();
+    let env = std::env::var("APP_ENV").unwrap_or_else(|_| "local".into());
+    dotenvy::from_filename(format!(".env.{env}")).ok();
 
     tracing_subscriber::registry()
         .with(
@@ -28,7 +45,18 @@ async fn main() -> anyhow::Result<()> {
 
     tracing::info!("Connected to database");
 
-    let app = api::router(pool).layer(TraceLayer::new_for_http());
+    let state = AppState {
+        pool,
+        twilio: TwilioClient::new(config.twilio),
+        elevenlabs: ElevenLabsClient::new(config.elevenlabs),
+        deepgram: DeepgramClient::new(config.deepgram_api_key),
+        anthropic: AnthropicClient::new(config.anthropic_api_key),
+        app_base_url: config.app_base_url,
+        caller_name: config.caller_name,
+        callback_number: config.callback_number,
+    };
+
+    let app = api::router(state).layer(TraceLayer::new_for_http());
 
     let addr = format!("{}:{}", config.host, config.port);
     let listener = tokio::net::TcpListener::bind(&addr).await?;

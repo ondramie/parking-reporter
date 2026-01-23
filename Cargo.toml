@@ -5,7 +5,7 @@ edition = "2021"
 
 [dependencies]
 tokio = { version = "1", features = ["full"] }
-axum = "0.7"
+axum = { version = "0.7", features = ["ws"] }
 tower-http = { version = "0.5", features = ["trace", "cors"] }
 sqlx = { version = "0.7", features = ["runtime-tokio", "postgres", "uuid", "chrono"] }
 serde = { version = "1", features = ["derive"] }
@@ -17,3 +17,9 @@ anyhow = "1"
 thiserror = "1"
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
+reqwest = { version = "0.11", features = ["json"] }
+base64 = "0.21"
+bytes = "1"
+tokio-tungstenite = { version = "0.21", features = ["native-tls"] }
+futures = "0.3"
+http = "1"
