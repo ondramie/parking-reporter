@@ -1,24 +1,24 @@
 mod api;
-mod call_flow;
 mod config;
 mod db;
 mod error;
 mod services;
+mod setup;
 
 use sqlx::postgres::PgPoolOptions;
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
-use crate::services::{AnthropicClient, DeepgramClient, ElevenLabsClient, TwilioClient};
+use crate::services::{RetellClient, TwilioSipClient};
 
 #[derive(Clone)]
 pub struct AppState {
     pub pool: sqlx::PgPool,
-    pub twilio: TwilioClient,
-    pub elevenlabs: ElevenLabsClient,
-    pub deepgram: DeepgramClient,
-    pub anthropic: AnthropicClient,
-    pub app_base_url: String,
+    pub twilio_sip: TwilioSipClient,
+    pub retell: RetellClient,
+    pub agent_id: String,
+    pub phone_number: String,
+    pub destination_number: String,
     pub caller_name: String,
     pub callback_number: String,
 }
@@ -45,13 +45,31 @@ async fn main() -> anyhow::Result<()> {
 
     tracing::info!("Connected to database");
 
+    let twilio_sip = TwilioSipClient::new(
+        config.twilio_account_sid.clone(),
+        config.twilio_auth_token.clone(),
+    );
+    let retell = RetellClient::new(config.retell_api_key.clone());
+
+    let (agent_id, phone_number) = setup::ensure_setup(
+        &pool,
+        &twilio_sip,
+        &retell,
+        &config.twilio_phone_number_sid,
+        &config.caller_name,
+        &config.callback_number,
+    )
+    .await?;
+
+    tracing::info!(agent_id = %agent_id, phone_number = %phone_number, "Setup complete");
+
     let state = AppState {
         pool,
-        twilio: TwilioClient::new(config.twilio),
-        elevenlabs: ElevenLabsClient::new(config.elevenlabs),
-        deepgram: DeepgramClient::new(config.deepgram_api_key),
-        anthropic: AnthropicClient::new(config.anthropic_api_key),
-        app_base_url: config.app_base_url,
+        twilio_sip,
+        retell,
+        agent_id,
+        phone_number,
+        destination_number: config.destination_number,
         caller_name: config.caller_name,
         callback_number: config.callback_number,
     };

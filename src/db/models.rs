@@ -20,6 +20,12 @@ pub struct Report {
     pub location: String,
     pub description: Option<String>,
     pub photo_url: Option<String>,
+    pub vehicle_color: Option<String>,
+    pub vehicle_make: Option<String>,
+    pub vehicle_model: Option<String>,
+    pub cross_street: Option<String>,
+    pub violation_type: Option<String>,
+    pub observed_at: Option<DateTime<Utc>>,
     pub status: ReportStatus,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -31,6 +37,12 @@ pub struct CreateReport {
     pub location: String,
     pub description: Option<String>,
     pub photo_url: Option<String>,
+    pub vehicle_color: Option<String>,
+    pub vehicle_make: Option<String>,
+    pub vehicle_model: Option<String>,
+    pub cross_street: Option<String>,
+    pub violation_type: Option<String>,
+    pub observed_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::Type, PartialEq)]

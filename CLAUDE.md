@@ -35,3 +35,7 @@
 - Prefer well-maintained crates
 - Check for async compatibility before adding
 - No vendoring unless necessary
+
+### General
+- Always use APIs over UI/dashboard when possible
+- Configuration should be code, not manual steps

@@ -1,31 +1,29 @@
-use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{Path, State};
 use axum::http::{header, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
-use axum::{Form, Json, Router};
+use axum::{Json, Router};
 use serde::Deserialize;
-use std::sync::Arc;
 use uuid::Uuid;
 
-use crate::call_flow::handle_media_stream;
 use crate::db::{self, CreateReport};
 use crate::error::AppError;
+use crate::services::retell::CreateCallRequest;
 use crate::AppState;
 
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(portal))
         .route("/health", get(health))
+        .route("/api/status", get(get_status))
         .route("/api/reports", post(create_report).get(list_reports))
         .route("/api/reports/:id", get(get_report))
-        .route("/api/call-logs", get(list_call_logs))
-        .route("/api/call-logs/:id/messages", get(get_call_messages))
         .route("/api/trigger-call/:report_id", post(trigger_call))
-        .route("/twilio/voice/:report_id", post(twilio_voice_webhook))
-        .route("/twilio/stream/:report_id", get(twilio_stream_websocket))
-        .route("/twilio/status", post(twilio_status_webhook))
-        .route("/audio/:report_id", get(audio_endpoint))
+        .route("/api/call-logs", get(list_call_logs))
+        .route("/api/call-logs/:id", get(get_call_log))
+        .route("/api/call-logs/:id/sync", post(sync_call_log))
+        .route("/api/call-logs/:id/messages", get(get_call_messages))
+        .route("/retell/webhook", post(retell_webhook))
         .with_state(state)
 }
 
@@ -40,17 +38,12 @@ async fn portal() -> impl IntoResponse {
     )
 }
 
-async fn list_call_logs(State(state): State<AppState>) -> Result<Json<Vec<db::CallLog>>, AppError> {
-    let logs = db::list_call_logs(&state.pool, 100).await?;
-    Ok(Json(logs))
-}
-
-async fn get_call_messages(
-    State(state): State<AppState>,
-    Path(id): Path<Uuid>,
-) -> Result<Json<Vec<db::ConversationMessage>>, AppError> {
-    let messages = db::get_conversation_messages(&state.pool, id).await?;
-    Ok(Json(messages))
+async fn get_status(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "agent_id": state.agent_id,
+        "phone_number": state.phone_number,
+        "destination_number": state.destination_number,
+    }))
 }
 
 async fn create_report(
@@ -81,18 +74,38 @@ async fn trigger_call(
     let report = db::get_report(&state.pool, report_id).await?;
     let mut call_log = db::create_call_log(&state.pool, report_id).await?;
 
-    let call_response = state
-        .twilio
-        .make_call(state.twilio.destination_number(), &state.app_base_url, &report_id.to_string())
-        .await
-        .map_err(|e| AppError::Internal(e))?;
+    let dynamic_vars = serde_json::json!({
+        "license_plate": report.license_plate,
+        "location": report.location,
+        "cross_street": report.cross_street.as_deref().unwrap_or("not provided"),
+        "vehicle_color": report.vehicle_color.as_deref().unwrap_or("unknown"),
+        "vehicle_make": report.vehicle_make.as_deref().unwrap_or("unknown"),
+        "vehicle_model": report.vehicle_model.as_deref().unwrap_or("unknown"),
+        "violation_type": report.violation_type.as_deref().unwrap_or("parking violation"),
+        "description": report.description.as_deref().unwrap_or("No additional details"),
+        "observed_at": report.observed_at.map(|t| t.format("%B %d at %I:%M %p").to_string()).unwrap_or_else(|| "recently".to_string()),
+    });
 
-    call_log = db::set_call_log_sid(&state.pool, call_log.id, &call_response.sid).await?;
+    let call = state
+        .retell
+        .create_call(CreateCallRequest {
+            from_number: state.phone_number.clone(),
+            to_number: state.destination_number.clone(),
+            agent_id: state.agent_id.clone(),
+            retell_llm_dynamic_variables: Some(dynamic_vars),
+        })
+        .await
+        .map_err(|e| {
+            tracing::error!("Retell create_call failed: {e}");
+            AppError::Internal(e)
+        })?;
+
+    call_log = db::set_call_log_sid(&state.pool, call_log.id, &call.call_id).await?;
 
     tracing::info!(
         report_id = %report.id,
-        call_sid = %call_response.sid,
-        "Call initiated"
+        call_id = %call.call_id,
+        "Call initiated via Retell"
     );
 
     Ok((
@@ -100,121 +113,121 @@ async fn trigger_call(
         Json(serde_json::json!({
             "message": "Call initiated",
             "call_log_id": call_log.id,
-            "twilio_call_sid": call_response.sid
+            "retell_call_id": call.call_id
         })),
     ))
 }
 
-async fn twilio_voice_webhook(
-    State(state): State<AppState>,
-    Path(report_id): Path<Uuid>,
-) -> impl IntoResponse {
-    let stream_url = format!(
-        "{}/twilio/stream/{}",
-        state.app_base_url.replace("http://", "wss://").replace("https://", "wss://"),
-        report_id
-    );
-    let twiml = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<Response>
-    <Pause length="2"/>
-    <Play digits="1"/>
-    <Pause length="3"/>
-    <Play digits="2"/>
-    <Pause length="5"/>
-    <Connect>
-        <Stream url="{}" />
-    </Connect>
-</Response>"#,
-        stream_url
-    );
-    ([(header::CONTENT_TYPE, "application/xml")], twiml)
+async fn list_call_logs(State(state): State<AppState>) -> Result<Json<Vec<db::CallLog>>, AppError> {
+    let logs = db::list_call_logs(&state.pool, 100).await?;
+    Ok(Json(logs))
 }
 
-async fn audio_endpoint(
+async fn get_call_log(
     State(state): State<AppState>,
-    Path(report_id): Path<Uuid>,
-) -> Result<impl IntoResponse, AppError> {
-    let report = db::get_report(&state.pool, report_id).await?;
-    let description = report.description.as_deref().unwrap_or("No additional details");
-
-    let plate_spaced = report.license_plate.chars().map(|c| c.to_string()).collect::<Vec<_>>().join(" ");
-    let callback_spaced = state.callback_number.chars().filter(|c| c.is_numeric()).map(|c| c.to_string()).collect::<Vec<_>>().join(" ");
-
-    let text = format!(
-        "I want to report a parking violation. \
-        My name is {} and you can reach me at {}. \
-        The license plate number is {}. \
-        The vehicle is located at {}. \
-        {}. \
-        Thank you.",
-        state.caller_name,
-        callback_spaced,
-        plate_spaced,
-        report.location,
-        description
-    );
-
-    let audio: bytes::Bytes = state
-        .elevenlabs
-        .text_to_speech(&text)
-        .await
-        .map_err(AppError::Internal)?;
-
-    Ok(([(header::CONTENT_TYPE, "audio/mpeg")], audio))
+    Path(id): Path<Uuid>,
+) -> Result<Json<db::CallLog>, AppError> {
+    let log = sqlx::query_as::<_, db::CallLog>("SELECT * FROM call_logs WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("CallLog {id} not found")))?;
+    Ok(Json(log))
 }
 
-#[derive(Deserialize)]
-#[allow(dead_code)]
-struct TwilioStatusCallback {
-    #[serde(rename = "CallSid")]
-    call_sid: String,
-    #[serde(rename = "CallStatus")]
-    call_status: String,
-    #[serde(rename = "CallDuration")]
-    call_duration: Option<String>,
-}
-
-async fn twilio_status_webhook(
+async fn sync_call_log(
     State(state): State<AppState>,
-    Form(callback): Form<TwilioStatusCallback>,
-) -> StatusCode {
-    tracing::info!(
-        call_sid = %callback.call_sid,
-        status = %callback.call_status,
-        duration = ?callback.call_duration,
-        "Twilio status callback"
-    );
+    Path(id): Path<Uuid>,
+) -> Result<Json<db::CallLog>, AppError> {
+    let log = sqlx::query_as::<_, db::CallLog>("SELECT * FROM call_logs WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("CallLog {id} not found")))?;
 
-    let status = match callback.call_status.as_str() {
-        "queued" | "ringing" => db::CallStatus::Ringing,
-        "in-progress" => db::CallStatus::InProgress,
-        "completed" => db::CallStatus::Completed,
-        "busy" => db::CallStatus::Busy,
-        "no-answer" => db::CallStatus::NoAnswer,
-        "failed" | "canceled" => db::CallStatus::Failed,
-        _ => db::CallStatus::Failed,
+    let call_sid = log
+        .twilio_call_sid
+        .as_ref()
+        .ok_or_else(|| AppError::BadRequest("No call SID to sync".into()))?;
+
+    let call_details = state.retell.get_call(call_sid).await.map_err(|e| {
+        tracing::error!("Failed to fetch call from Retell: {e}");
+        AppError::Internal(e)
+    })?;
+
+    let status = match call_details.call_status.as_str() {
+        "ongoing" => db::CallStatus::InProgress,
+        "ended" => db::CallStatus::Completed,
+        "error" => db::CallStatus::Failed,
+        _ => db::CallStatus::Initiated,
     };
 
-    let duration = callback
-        .call_duration
-        .as_ref()
-        .and_then(|d| d.parse::<i32>().ok());
+    let updated = db::update_call_log_by_sid_with_transcript(
+        &state.pool,
+        call_sid,
+        status,
+        None,
+        call_details.transcript,
+    )
+    .await?;
 
-    if let Err(e) = db::update_call_log_by_sid(&state.pool, &callback.call_sid, status, duration).await {
+    Ok(Json(updated))
+}
+
+async fn get_call_messages(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Vec<db::ConversationMessage>>, AppError> {
+    let messages = db::get_conversation_messages(&state.pool, id).await?;
+    Ok(Json(messages))
+}
+
+#[derive(Debug, Deserialize)]
+struct RetellWebhook {
+    event: String,
+    call: RetellCallData,
+}
+
+#[derive(Debug, Deserialize)]
+#[allow(dead_code)]
+struct RetellCallData {
+    call_id: String,
+    call_status: String,
+    transcript: Option<String>,
+    #[serde(default)]
+    call_analysis: Option<serde_json::Value>,
+}
+
+async fn retell_webhook(
+    State(state): State<AppState>,
+    Json(payload): Json<RetellWebhook>,
+) -> StatusCode {
+    tracing::info!(
+        event = %payload.event,
+        call_id = %payload.call.call_id,
+        status = %payload.call.call_status,
+        transcript = ?payload.call.transcript.as_ref().map(|t| t.len()),
+        "Retell webhook"
+    );
+
+    let status = match payload.call.call_status.as_str() {
+        "ongoing" => db::CallStatus::InProgress,
+        "ended" => db::CallStatus::Completed,
+        "error" => db::CallStatus::Failed,
+        _ => db::CallStatus::Initiated,
+    };
+
+    if let Err(e) = db::update_call_log_by_sid_with_transcript(
+        &state.pool,
+        &payload.call.call_id,
+        status,
+        None,
+        payload.call.transcript.clone(),
+    )
+    .await
+    {
         tracing::error!("Failed to update call log: {e}");
     }
 
     StatusCode::OK
-}
-
-async fn twilio_stream_websocket(
-    State(state): State<AppState>,
-    Path(report_id): Path<Uuid>,
-    ws: WebSocketUpgrade,
-) -> Result<impl IntoResponse, AppError> {
-    let report = db::get_report(&state.pool, report_id).await?;
-    let state = Arc::new(state);
-
-    Ok(ws.on_upgrade(move |socket| handle_media_stream(socket, state, report)))
 }
