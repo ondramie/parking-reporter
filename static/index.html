@@ -10,9 +10,9 @@
         h1 { margin-bottom: 20px; color: #333; }
         .container { max-width: 1200px; margin: 0 auto; }
         .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
-        .panel { background: white; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); padding: 20px; }
+        .panel { background: white; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); padding: 20px; margin-bottom: 20px; }
         .panel h2 { font-size: 18px; margin-bottom: 15px; color: #555; border-bottom: 1px solid #eee; padding-bottom: 10px; }
-        .list { max-height: 400px; overflow-y: auto; }
+        .list { max-height: 300px; overflow-y: auto; }
         .item { padding: 12px; border-bottom: 1px solid #eee; cursor: pointer; transition: background 0.2s; }
         .item:hover { background: #f9f9f9; }
         .item.selected { background: #e3f2fd; }
@@ -25,32 +25,98 @@
         .status-in_progress { background: #e8f5e9; color: #2e7d32; }
         .status-completed { background: #e8f5e9; color: #2e7d32; }
         .status-failed, .status-no_answer, .status-busy { background: #ffebee; color: #c62828; }
-        .transcript { max-height: 500px; overflow-y: auto; padding: 15px; font-size: 14px; line-height: 1.6; white-space: pre-wrap; font-family: inherit; }
+        .transcript { max-height: 300px; overflow-y: auto; padding: 15px; font-size: 14px; line-height: 1.6; white-space: pre-wrap; font-family: inherit; }
         .empty { text-align: center; color: #999; padding: 40px; }
-        .refresh-btn { float: right; padding: 6px 12px; background: #1976d2; color: white; border: none; border-radius: 4px; cursor: pointer; font-size: 12px; }
-        .refresh-btn:hover { background: #1565c0; }
-        @media (max-width: 768px) { .grid { grid-template-columns: 1fr; } }
+        .btn { padding: 8px 16px; background: #1976d2; color: white; border: none; border-radius: 4px; cursor: pointer; font-size: 14px; }
+        .btn:hover { background: #1565c0; }
+        .btn-small { padding: 6px 12px; font-size: 12px; float: right; }
+        .btn-success { background: #2e7d32; }
+        .btn-success:hover { background: #1b5e20; }
+        .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 15px; }
+        .form-group { margin-bottom: 15px; }
+        .form-group.full { grid-column: 1 / -1; }
+        .form-group label { display: block; font-size: 13px; font-weight: 500; color: #555; margin-bottom: 5px; }
+        .form-group input, .form-group select, .form-group textarea { width: 100%; padding: 10px; border: 1px solid #ddd; border-radius: 4px; font-size: 14px; }
+        .form-group textarea { resize: vertical; min-height: 60px; }
+        .form-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 10px; }
+        @media (max-width: 768px) {
+            .grid { grid-template-columns: 1fr; }
+            .form-grid { grid-template-columns: 1fr; }
+            body { padding: 10px; }
+        }
     </style>
 </head>
 <body>
     <div class="container">
         <h1>Parking Reporter</h1>
+
+        <div class="panel">
+            <h2>New Report</h2>
+            <form id="report-form" onsubmit="createReport(event)">
+                <div class="form-grid">
+                    <div class="form-group">
+                        <label>License Plate *</label>
+                        <input type="text" name="license_plate" required placeholder="ABC1234">
+                    </div>
+                    <div class="form-group">
+                        <label>Violation Type *</label>
+                        <select name="violation_type" required>
+                            <option value="Parked over 72 hours">Parked over 72 hours</option>
+                            <option value="Parked in red zone">Parked in red zone</option>
+                            <option value="Blocking driveway">Blocking driveway</option>
+                            <option value="Blocking fire hydrant">Blocking fire hydrant</option>
+                            <option value="Double parked">Double parked</option>
+                            <option value="Expired registration">Expired registration</option>
+                            <option value="Other">Other</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label>Location *</label>
+                        <input type="text" name="location" required placeholder="123 Main Street">
+                    </div>
+                    <div class="form-group">
+                        <label>Cross Street</label>
+                        <input type="text" name="cross_street" placeholder="Oak Avenue">
+                    </div>
+                    <div class="form-group">
+                        <label>Vehicle Color</label>
+                        <input type="text" name="vehicle_color" placeholder="Blue">
+                    </div>
+                    <div class="form-group">
+                        <label>Vehicle Make</label>
+                        <input type="text" name="vehicle_make" placeholder="Honda">
+                    </div>
+                    <div class="form-group">
+                        <label>Vehicle Model</label>
+                        <input type="text" name="vehicle_model" placeholder="Civic">
+                    </div>
+                    <div class="form-group full">
+                        <label>Additional Details</label>
+                        <textarea name="description" placeholder="Any other details..."></textarea>
+                    </div>
+                </div>
+                <div class="form-actions">
+                    <button type="submit" class="btn btn-success">Create Report</button>
+                </div>
+            </form>
+        </div>
+
         <div class="grid">
             <div class="panel">
-                <h2>Reports <button class="refresh-btn" onclick="loadReports()">Refresh</button></h2>
+                <h2>Reports <button class="btn btn-small" onclick="loadReports()">Refresh</button></h2>
                 <div class="list" id="reports-list">
                     <div class="empty">Loading...</div>
                 </div>
             </div>
             <div class="panel">
-                <h2>Call Logs <button class="refresh-btn" onclick="loadCallLogs()">Refresh</button></h2>
+                <h2>Call Logs <button class="btn btn-small" onclick="loadCallLogs()">Refresh</button></h2>
                 <div class="list" id="calls-list">
                     <div class="empty">Loading...</div>
                 </div>
             </div>
         </div>
-        <div class="panel" style="margin-top: 20px;">
-            <h2>Transcript <button class="refresh-btn" onclick="syncCallLog()">Sync from Retell</button></h2>
+        <div class="panel">
+            <h2>Transcript <button class="btn btn-small" onclick="syncCallLog()">Sync from Retell</button></h2>
             <div class="transcript" id="transcript-container">
                 <div class="empty">Select a call log to view transcript</div>
             </div>
@@ -58,6 +124,37 @@
     </div>
     <script>
         let selectedCallLogId = null;
+
+        async function createReport(e) {
+            e.preventDefault();
+            const form = e.target;
+            const data = {
+                license_plate: form.license_plate.value,
+                location: form.location.value,
+                violation_type: form.violation_type.value,
+                cross_street: form.cross_street.value || null,
+                vehicle_color: form.vehicle_color.value || null,
+                vehicle_make: form.vehicle_make.value || null,
+                vehicle_model: form.vehicle_model.value || null,
+                description: form.description.value || null
+            };
+            try {
+                const res = await fetch('/api/reports', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(data)
+                });
+                if (!res.ok) throw new Error('Failed to create report');
+                const report = await res.json();
+                form.reset();
+                loadReports();
+                if (confirm('Report created! Trigger a call now?')) {
+                    triggerCall(report.id);
+                }
+            } catch (e) {
+                alert('Error: ' + e.message);
+            }
+        }
 
         async function loadReports() {
             try {
@@ -74,7 +171,7 @@
                             <span class="item-title">${r.license_plate}</span>
                             <span class="status status-${r.status}">${r.status}</span>
                         </div>
-                        <div class="item-meta">${r.location}</div>
+                        <div class="item-meta">${r.violation_type || 'Parking violation'} - ${r.location}</div>
                         <div class="item-meta">${new Date(r.created_at).toLocaleString()}</div>
                     </div>
                 `).join('');
@@ -92,19 +189,17 @@
                     list.innerHTML = '<div class="empty">No calls yet</div>';
                     return;
                 }
-                // Show only last 5 calls
-                const recentLogs = logs.slice(0, 5);
+                const recentLogs = logs.slice(0, 10);
                 list.innerHTML = recentLogs.map(l => `
                     <div class="item ${selectedCallLogId === l.id ? 'selected' : ''}" onclick="selectCallLog('${l.id}')">
                         <div class="item-header">
-                            <span class="item-title">${l.twilio_call_sid || 'Pending...'}</span>
+                            <span class="item-title">${l.twilio_call_sid ? l.twilio_call_sid.slice(-8) : 'Pending...'}</span>
                             <span class="status status-${l.status}">${l.status}</span>
                         </div>
                         <div class="item-meta">Duration: ${l.duration_seconds ? l.duration_seconds + 's' : '-'}</div>
                         <div class="item-meta">${new Date(l.created_at).toLocaleString()}</div>
                     </div>
                 `).join('');
-                // Auto-select most recent if none selected
                 if (!selectedCallLogId && recentLogs.length > 0) {
                     selectCallLog(recentLogs[0].id);
                 }
@@ -155,7 +250,7 @@
             try {
                 const res = await fetch(`/api/trigger-call/${reportId}`, { method: 'POST' });
                 const data = await res.json();
-                alert('Call initiated: ' + data.retell_call_id);
+                alert('Call initiated!');
                 loadCallLogs();
             } catch (e) {
                 alert('Failed to trigger call: ' + e.message);

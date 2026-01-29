@@ -37,11 +37,13 @@ pub struct ResponseEngine {
 pub struct AgentResponse {
     pub agent_id: String,
     pub agent_name: String,
+    #[serde(default)]
+    pub response_engine: Option<ResponseEngineResponse>,
 }
 
-#[derive(Debug, Serialize)]
-pub struct BuyNumberRequest {
-    pub area_code: String,
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ResponseEngineResponse {
+    pub llm_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -124,6 +126,21 @@ impl RetellClient {
             .await
     }
 
+    pub async fn update_llm(&self, llm_id: &str, prompt: &str) -> anyhow::Result<LlmResponse> {
+        #[derive(Serialize)]
+        struct UpdateRequest {
+            general_prompt: String,
+        }
+        self.request(
+            reqwest::Method::PATCH,
+            &format!("/update-retell-llm/{}", llm_id),
+            Some(UpdateRequest {
+                general_prompt: prompt.to_string(),
+            }),
+        )
+        .await
+    }
+
     pub async fn create_agent(&self, req: CreateAgentRequest) -> anyhow::Result<AgentResponse> {
         self.request(reqwest::Method::POST, "/create-agent", Some(req))
             .await
@@ -136,38 +153,6 @@ impl RetellClient {
             None::<()>,
         )
         .await
-    }
-
-    pub async fn list_agents(&self) -> anyhow::Result<Vec<AgentResponse>> {
-        self.request(reqwest::Method::GET, "/list-agents", None::<()>)
-            .await
-    }
-
-    pub async fn buy_phone_number(&self, area_code: &str) -> anyhow::Result<PhoneNumberResponse> {
-        let req = BuyNumberRequest {
-            area_code: area_code.to_string(),
-        };
-        self.request(reqwest::Method::POST, "/create-phone-number", Some(req))
-            .await
-    }
-
-    pub async fn list_phone_numbers(&self) -> anyhow::Result<Vec<PhoneNumberResponse>> {
-        self.request(reqwest::Method::GET, "/list-phone-numbers", None::<()>)
-            .await
-    }
-
-    pub async fn import_phone_number(
-        &self,
-        phone_number: &str,
-    ) -> anyhow::Result<PhoneNumberResponse> {
-        let req = ImportNumberRequest {
-            phone_number: phone_number.to_string(),
-            termination_uri: None,
-            sip_trunk_auth_username: None,
-            sip_trunk_auth_password: None,
-        };
-        self.request(reqwest::Method::POST, "/import-phone-number", Some(req))
-            .await
     }
 
     pub async fn import_phone_number_with_sip(

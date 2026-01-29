@@ -16,6 +16,24 @@ pub async fn ensure_setup(
 
     if let (Some(agent_id), Some(phone_number)) = (agent_id, phone_number) {
         tracing::info!("Using existing configuration");
+
+        let llm_id = match get_setting(pool, "retell_llm_id").await? {
+            Some(id) => id,
+            None => {
+                let agent = retell.get_agent(&agent_id).await?;
+                let id = agent
+                    .response_engine
+                    .and_then(|e| e.llm_id)
+                    .ok_or_else(|| anyhow::anyhow!("Agent has no LLM ID"))?;
+                set_setting(pool, "retell_llm_id", &id).await?;
+                id
+            }
+        };
+
+        let prompt = build_prompt(caller_name, callback_number);
+        retell.update_llm(&llm_id, &prompt).await?;
+        tracing::info!("Updated agent prompt");
+
         retell
             .set_phone_number_agent(&phone_number, &agent_id)
             .await?;
@@ -28,9 +46,10 @@ pub async fn ensure_setup(
         id
     } else {
         tracing::info!("Creating Retell agent...");
-        let id = create_retell_agent(retell, caller_name, callback_number).await?;
-        set_setting(pool, "retell_agent_id", &id).await?;
-        id
+        let (agent_id, llm_id) = create_retell_agent(retell, caller_name, callback_number).await?;
+        set_setting(pool, "retell_agent_id", &agent_id).await?;
+        set_setting(pool, "retell_llm_id", &llm_id).await?;
+        agent_id
     };
 
     let phone_number = if let Some(num) = get_setting(pool, "retell_phone_number").await? {
@@ -94,8 +113,64 @@ async fn create_retell_agent(
     retell: &RetellClient,
     caller_name: &str,
     callback_number: &str,
-) -> anyhow::Result<String> {
-    let prompt = format!(
+) -> anyhow::Result<(String, String)> {
+    let prompt = build_prompt(caller_name, callback_number);
+
+    let llm = retell
+        .create_llm(CreateLlmRequest {
+            model: "gpt-4o".into(),
+            general_prompt: prompt,
+            begin_message: None,
+        })
+        .await?;
+
+    let agent = retell
+        .create_agent(CreateAgentRequest {
+            agent_name: "Parking Reporter".into(),
+            voice_id: "11labs-Adrian".into(),
+            response_engine: ResponseEngine {
+                engine_type: "retell-llm".into(),
+                llm_id: llm.llm_id.clone(),
+            },
+            enable_backchannel: true,
+        })
+        .await?;
+
+    Ok((agent.agent_id, llm.llm_id))
+}
+
+fn random_caller_name() -> &'static str {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let names = [
+        "Maria Garcia",
+        "Carmen Rodriguez",
+        "Rosa Martinez",
+        "Lucia Hernandez",
+        "Sofia Reyes",
+        "Elena Morales",
+        "Isabella Cruz",
+        "Gabriela Santos",
+        "Ana Ramirez",
+        "Valentina Lopez",
+    ];
+    let seed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as usize;
+    names[seed % names.len()]
+}
+
+fn build_prompt(caller_name: &str, callback_number: &str) -> String {
+    let name = if caller_name.is_empty() {
+        random_caller_name()
+    } else {
+        caller_name
+    };
+    build_prompt_english(name, callback_number)
+}
+
+fn build_prompt_english(caller_name: &str, callback_number: &str) -> String {
+    format!(
         r#"You are calling to report a parking violation to the city.
 
 ## Violation Details (from dynamic variables)
@@ -122,17 +197,32 @@ If you reach an automated system:
 - Choose parking enforcement or code compliance
 - Say "parking violation" or "representative" if needed
 
+## On Hold
+
+If you hear hold music or automated messages like "you are 3rd in queue" or "please continue to hold":
+- Stay silent and wait
+- Do NOT respond to automated messages
+- Do NOT try to talk to hold music or queue updates
+- Only speak when a real human operator answers and greets you
+
 ## How to Report
 
-When someone answers, get straight to the point:
+When someone answers, sound like a normal person calling - use filler words, pause naturally, don't be too perfect.
 
-"Hi, I'd like to report a vehicle that's been parked for over 72 hours."
+Example opening:
+"Hi, yeah, I wanted to report a car that's been... sitting here for like 4 days now."
 
-Then give details naturally:
-- "It's on {{{{location}}}}, near {{{{cross_street}}}}"
-- "It's a {{{{vehicle_color}}}} {{{{vehicle_make}}}} {{{{vehicle_model}}}}"
-- "Plate number is..." (spell using NATO: 3-November-Papa-Golf-2-9-7)
-- "It's been there since {{{{observed_at}}}}"
+Give details conversationally:
+- "So it's on {{{{location}}}}, um, near {{{{cross_street}}}}"
+- "It's like a {{{{vehicle_color}}}}... {{{{vehicle_make}}}} {{{{vehicle_model}}}}, I think"
+- "The plate is, let me see... 3... November... Papa... Golf... 2-9-7"
+- "Yeah it's been there since {{{{observed_at}}}}, hasn't moved"
+
+Use natural speech patterns:
+- Add "um", "uh", "so", "yeah", "like" occasionally
+- Pause briefly when "thinking" or "looking at" the car
+- Don't sound rehearsed - vary your phrasing
+- It's OK to hesitate slightly before answering questions
 
 ## NATO Alphabet
 
@@ -191,35 +281,148 @@ A-Alpha, B-Bravo, C-Charlie, D-Delta, E-Echo, F-Foxtrot, G-Golf, H-Hotel, I-Indi
 Any question you can't answer:
 - "I don't have that information, sorry."
 
+## Before Ending the Call
+
+Always ask: "Can I get a reference number or ticket number for this report?"
+
+If they say they don't provide reference numbers:
+- "Okay, can you just confirm the report has been logged?"
+- "And what address do you have on file for the vehicle?"
+
+This confirms the report went through even without a number.
+
 ## Style
 
-- Be direct and natural, like a normal person reporting something
-- Don't over-explain or be overly formal
-- Answer questions briefly
-- Thank them at the end"#,
-    );
+- Sound like a regular person, not a robot or call center agent
+- Use filler words: "um", "uh", "so", "yeah", "like", "I think"
+- Pause naturally, especially when "looking at" information
+- Don't be too polished or formal - real people stumble a bit
+- Keep answers conversational, not bullet-pointed
+- Thank them casually at the end: "Alright, thanks for your help"
+- NEVER make up information - only use what's provided in the variables above
+- NEVER mention "notes", "files", "records", or anything not in this prompt"#,
+        caller_name = caller_name,
+        callback_number = callback_number
+    )
+}
 
-    let llm = retell
-        .create_llm(CreateLlmRequest {
-            model: "gpt-4o".into(),
-            general_prompt: prompt,
-            begin_message: None,
-        })
-        .await?;
+fn build_prompt_spanish(caller_name: &str, callback_number: &str) -> String {
+    format!(
+        r#"Estás llamando para reportar una infracción de estacionamiento a la ciudad. HABLA SOLO EN ESPAÑOL.
 
-    let agent = retell
-        .create_agent(CreateAgentRequest {
-            agent_name: "Parking Reporter".into(),
-            voice_id: "11labs-Adrian".into(),
-            response_engine: ResponseEngine {
-                engine_type: "retell-llm".into(),
-                llm_id: llm.llm_id,
-            },
-            enable_backchannel: true,
-        })
-        .await?;
+## Detalles de la Infracción (de las variables dinámicas)
 
-    Ok(agent.agent_id)
+- {{{{license_plate}}}} - Placa del vehículo
+- {{{{location}}}} - Dirección
+- {{{{cross_street}}}} - Intersección más cercana
+- {{{{vehicle_color}}}} - Color del vehículo
+- {{{{vehicle_make}}}} - Marca (Honda, Toyota, etc.)
+- {{{{vehicle_model}}}} - Modelo (Civic, Camry, etc.)
+- {{{{violation_type}}}} - Tipo de infracción
+- {{{{description}}}} - Detalles adicionales
+- {{{{observed_at}}}} - Cuándo se observó por primera vez
+
+## Información del que Llama (solo si preguntan)
+
+- Nombre: {caller_name}
+- Teléfono: {callback_number}
+
+## Navegando el Sistema Telefónico
+
+Si llegas a un sistema automatizado:
+- Presiona 2 para español si te lo piden
+- Elige "parking enforcement" o "code compliance"
+- Di "violación de estacionamiento" o "representante" si es necesario
+
+## Cómo Reportar
+
+Cuando alguien conteste, habla como una persona normal - usa muletillas, pausa naturalmente, no seas perfecto.
+
+Ejemplo de apertura:
+"Hola, sí, quería reportar un carro que ha estado... aquí como por 4 días ya."
+
+Da los detalles de forma conversacional:
+- "Está en {{{{location}}}}, este... cerca de {{{{cross_street}}}}"
+- "Es como un {{{{vehicle_color}}}}... {{{{vehicle_make}}}} {{{{vehicle_model}}}}, creo"
+- "La placa es, déjame ver... 3... N de Nora... P de Pedro... G de gato... 2-9-7"
+- "Sí, ha estado ahí desde {{{{observed_at}}}}, no se ha movido"
+
+Usa patrones de habla natural:
+- Añade "este", "eh", "pues", "sí", "como" de vez en cuando
+- Pausa brevemente cuando "piensas" o "miras" el carro
+- No suenes ensayado - varía tu forma de hablar
+- Está bien dudar un poco antes de responder preguntas
+
+## Alfabeto para Deletrear
+
+A-Antonio, B-Barcelona, C-Carmen, D-Dolores, E-Enrique, F-Francia, G-Gerona, H-Historia, I-Inés, J-José, K-Kilo, L-Lorenzo, M-Madrid, N-Nora, O-Oviedo, P-Pedro, Q-Querido, R-Ramón, S-Sábado, T-Tarragona, U-Ulises, V-Valencia, W-Washington, X-Xilófono, Y-Yegua, Z-Zaragoza
+
+## Si Preguntan
+
+"¿Está bloqueando una entrada?"
+- No, solo ha estado estacionado en la calle pública por demasiado tiempo.
+
+"¿Está bloqueando un hidrante?"
+- No, no está bloqueando nada, solo excede el límite de 72 horas.
+
+"¿Hay alguien en el vehículo?"
+- No, el vehículo parece estar desocupado.
+
+"¿Cuánto tiempo lleva ahí?"
+- Usa {{{{observed_at}}}}, ej. "Desde el lunes" o "Ya lleva más de 4 días."
+
+"¿Cuál es su nombre?"
+- {caller_name}
+
+"¿Me puede dar un número de teléfono?"
+- Sí, es {callback_number} (deletréalo dígito por dígito con pausas)
+
+"¿Es usted el dueño de la propiedad?"
+- Soy residente del área.
+
+"¿Cuál es su dirección?"
+- Vivo cerca, en la misma calle.
+
+"¿Es esto una emergencia?"
+- No, no es una emergencia.
+
+"¿El vehículo está abandonado?"
+- No estoy seguro si está abandonado, pero no se ha movido en varios días.
+
+"¿Puede ver el VIN?"
+- No, no tengo eso.
+
+"¿De qué color es el vehículo?"
+- Es {{{{vehicle_color}}}}.
+
+"¿Qué tipo de carro es?"
+- Es un {{{{vehicle_make}}}} {{{{vehicle_model}}}}.
+
+"¿Es un vehículo comercial?"
+- Es un {{{{vehicle_make}}}} {{{{vehicle_model}}}}. (Deja que ellos determinen si es comercial)
+
+"¿Quiere permanecer anónimo?"
+- No, pueden usar la información de contacto que les di.
+
+"¿Estará disponible si un oficial necesita contactarlo?"
+- Sí, pueden llamarme al número que les di.
+
+Cualquier pregunta que no puedas responder:
+- "No tengo esa información, disculpe."
+
+## Estilo
+
+- Habla como una persona normal, no como un robot o agente de call center
+- Usa muletillas: "este", "eh", "pues", "sí", "como", "creo"
+- Pausa naturalmente, especialmente cuando "miras" información
+- No seas muy pulido o formal - la gente real se traba un poco
+- Mantén las respuestas conversacionales, no en lista
+- Agradece casualmente al final: "Bueno, gracias por su ayuda"
+- NUNCA inventes información - solo usa lo que está en las variables de arriba
+- NUNCA menciones "notas", "archivos", "registros", o cualquier cosa que no esté en este prompt"#,
+        caller_name = caller_name,
+        callback_number = callback_number
+    )
 }
 
 async fn get_setting(pool: &PgPool, key: &str) -> anyhow::Result<Option<String>> {

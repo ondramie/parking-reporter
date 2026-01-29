@@ -6,6 +6,7 @@
 - No comments unless explaining non-obvious logic
 - No boilerplate comments like "// Constructor" or "// Import dependencies"
 - No TODO comments without a specific task
+- If comments are necessary, use lowercase
 
 ### Scripts
 - No shell scripts (.sh) by default
